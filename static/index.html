@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Кофейня «Зерно» — поддержка</title>
+<style>
+  body { margin:0; font-family:system-ui,sans-serif; background:#f5efe6; color:#2b2018; display:flex; justify-content:center; padding:24px 12px; }
+  .card { background:#fff; border-radius:16px; box-shadow:0 8px 30px rgba(0,0,0,.12); width:100%; max-width:520px; overflow:hidden; }
+  header { background:#6f4e37; color:#fff; padding:14px 18px; display:flex; justify-content:space-between; align-items:center; }
+  header h1 { font-size:18px; margin:0; }
+  button { background:#6f4e37; color:#fff; border:0; border-radius:8px; padding:9px 14px; cursor:pointer; }
+  button.small { background:transparent; border:1px solid #fff9; padding:5px 9px; font-size:13px; }
+  #auth, #chat { display:none; }
+  #auth { padding:20px; flex-direction:column; gap:10px; }
+  input { padding:10px; border:1px solid #d8c9b6; border-radius:8px; font-size:15px; width:100%; box-sizing:border-box; }
+  #messages { height:55vh; overflow-y:auto; padding:14px; display:flex; flex-direction:column; gap:8px; }
+  .msg { max-width:80%; padding:9px 13px; border-radius:14px; white-space:pre-wrap; }
+  .user { align-self:flex-end; background:#6f4e37; color:#fff; }
+  .bot { align-self:flex-start; background:#efe4d3; }
+  .error { align-self:center; color:#a33; font-size:13px; }
+  form { display:flex; gap:8px; padding:12px; border-top:1px solid #eee; }
+  #authError { color:#a33; min-height:18px; font-size:14px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <header>
+    <h1>☕ Кофейня «Зерно»</h1>
+    <span id="toolbar" style="display:none">
+      <button class="small" id="newBtn">Новый диалог</button>
+      <button class="small" id="logoutBtn">Выйти</button>
+    </span>
+  </header>
+
+  <div id="auth">
+    <input id="username" placeholder="Имя пользователя">
+    <input id="password" type="password" placeholder="Пароль (от 6 символов)">
+    <div id="authError"></div>
+    <button id="loginBtn">Войти</button>
+    <button id="registerBtn">Зарегистрироваться</button>
+  </div>
+
+  <div id="chat">
+    <div id="messages"></div>
+    <form id="form">
+      <input id="text" placeholder="Напишите вопрос…" maxlength="1000" autocomplete="off">
+      <button type="submit">Отправить</button>
+    </form>
+  </div>
+</div>
+
+<script>
+let token = localStorage.getItem("token");
+let sessionId = localStorage.getItem("sessionId");
+const $ = (id) => document.getElementById(id);
+
+// Универсальный запрос к API: добавляет токен и разбирает ошибки
+async function api(path, method = "GET", body) {
+  const res = await fetch(path, {
+    method,
+    headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const detail = Array.isArray(data.detail) ? data.detail.map((d) => d.msg).join("; ") : data.detail;
+    throw Object.assign(new Error(detail || "Ошибка запроса"), { status: res.status });
+  }
+  return data;
+}
+
+function show(sender, text) {
+  const div = document.createElement("div");
+  div.className = "msg " + sender;
+  div.textContent = text;
+  $("messages").appendChild(div);
+  $("messages").scrollTop = $("messages").scrollHeight;
+}
+
+async function auth(register) {
+  $("authError").textContent = "";
+  const creds = { username: $("username").value, password: $("password").value };
+  try {
+    if (register) await api("/auth/register", "POST", creds);
+    token = (await api("/auth/login", "POST", creds)).access_token;
+    localStorage.setItem("token", token);
+    await openChat();
+  } catch (e) { $("authError").textContent = e.message; }
+}
+
+async function newSession() {
+  sessionId = (await api("/chat/session", "POST")).id;
+  localStorage.setItem("sessionId", sessionId);
+  $("messages").innerHTML = "";
+  show("bot", "Здравствуйте! Спросите про меню, цены, график, доставку или оплату.");
+}
+
+async function openChat() {
+  $("auth").style.display = "none";
+  $("chat").style.display = "block";
+  $("toolbar").style.display = "inline";
+  try {
+    const history = await api("/chat/history/" + sessionId);
+    $("messages").innerHTML = "";
+    history.forEach((m) => show(m.sender, m.text));
+  } catch (e) {
+    if (e.status === 401) return logout();
+    await newSession();
+  }
+}
+
+function logout() {
+  localStorage.clear();
+  token = sessionId = null;
+  $("chat").style.display = "none";
+  $("toolbar").style.display = "none";
+  $("auth").style.display = "flex";
+}
+
+$("loginBtn").onclick = () => auth(false);
+$("registerBtn").onclick = () => auth(true);
+$("logoutBtn").onclick = logout;
+$("newBtn").onclick = newSession;
+
+$("form").onsubmit = async (event) => {
+  event.preventDefault();
+  const text = $("text").value.trim();
+  if (!text) return;
+  $("text").value = "";
+  show("user", text);
+  try {
+    const reply = await api("/chat/message", "POST", { session_id: Number(sessionId), text });
+    show("bot", reply.bot_message.text);
+  } catch (e) { show("error", e.message); }
+};
+
+if (token) openChat(); else logout();
+</script>
+</body>
+</html>
